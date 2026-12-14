@@ -2341,7 +2341,12 @@ white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
  The shadow is 3px, matching the house default. It is not raised further: elevation here signals
  importance, and these are the third-priority content on the page. */
-.data-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:15px}
+.data-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:15px}
+/* minmax(0,1fr), not 1fr: the model name is nowrap, so a plain 1fr track treats the
+   full text as its minimum width — one long name stretched its card wider than its
+   siblings and the row stopped being three equal columns. The 1200px+ override in
+   landing-sections.module.css already used minmax(0,1fr); this is the same fix for
+   the 901–1199px window where only this rule applies. */
 .data-card{display:flex;flex-direction:column;min-height:252px;padding:20px 21px 18px;
  background:var(--paper);border:2px solid var(--ink);box-shadow:3px 3px 0 var(--ink)}
 
