@@ -2427,7 +2427,10 @@ white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
 @media(max-width:900px){.data-grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
 @media(max-width:700px){
- .data-grid{grid-template-columns:1fr;gap:12px}
+ .data-grid{grid-template-columns:minmax(0,1fr);gap:12px}
+/* minmax(0,1fr), not 1fr: same nowrap-name minimum as the wider breakpoints —
+   the tallest model name forced the single track past the section's content box,
+   so on phones every card hung ~20px past the right padding edge. */
  .data-card{padding:18px 18px 16px}
  .data-card-rule{margin-left:-18px;margin-right:-18px}
  .data-card-facts strong{font-size:var(--fs-h3)}
