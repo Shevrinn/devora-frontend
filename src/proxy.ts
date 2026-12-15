@@ -50,7 +50,14 @@ export default clerkMiddleware(async (auth, request) => {
   const hsReason = request.nextUrl.searchParams.get("__clerk_hs_reason") ?? "";
   const redirectCount = Number(request.cookies.get("__clerk_redirect_count")?.value ?? "0");
   const isHandshake = pathname.startsWith("/__clerk/") || pathname.includes("/handshake");
-  const handshakeFailed = hsReason.includes("refresh_token_not_found") || hsReason.includes("expired");
+  // Any refresh/expired/ineligible variant counts as failed — Clerk has shipped
+  // several reason strings (`refresh_token_not_found`,
+  // `refresh_session_token_ineligible`, `non-eligible-no-refresh-cookie`, …) and
+  // matching only two of them let other variants loop past this guard.
+  const handshakeFailed = hsReason.includes("refresh_token_not_found")
+    || hsReason.includes("expired")
+    || hsReason.includes("ineligible")
+    || hsReason.includes("refresh");
   if (isHandshake && (handshakeFailed || redirectCount >= 2)) {
     const signInUrl = new URL(AUTH_PATH, request.url);
     // Never carry Clerk's handshake URL into `next`. Prefer its redirect target,
@@ -69,7 +76,22 @@ export default clerkMiddleware(async (auth, request) => {
     // Nuke every current Clerk state cookie, including v7 names, so the auth
     // page starts a genuinely fresh session rather than reusing stale state.
     for (const cookie of request.cookies.getAll()) {
-      if (cookie.name.startsWith("__clerk")) res.cookies.delete(cookie.name);
+      if (cookie.name.startsWith("__clerk") || cookie.name === "__session"
+          || cookie.name.startsWith("__client")) res.cookies.delete(cookie.name);
+    }
+    return res;
+  }
+
+  // /auth/reset — the self-service escape hatch. A session stuck in the
+  // handshake loop (stale cookies after a Clerk instance or domain switch)
+  // cannot be fixed by its own owner through the UI: every page load re-enters
+  // the loop. This route wipes the auth cookies server-side and drops the
+  // browser on a clean /auth, so no DevTools or browser switch is needed.
+  if (pathname === "/auth/reset") {
+    const res = NextResponse.redirect(new URL(AUTH_PATH, request.url));
+    for (const cookie of request.cookies.getAll()) {
+      if (cookie.name.startsWith("__clerk") || cookie.name === "__session"
+          || cookie.name.startsWith("__client")) res.cookies.delete(cookie.name);
     }
     return res;
   }
