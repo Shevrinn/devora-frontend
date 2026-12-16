@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "@clerk/nextjs";
 import { AlertTriangle, ChevronLeft, ChevronRight, Clock, Coins, Loader2, RefreshCw, Search, Settings, X, Eye, Check, Copy, ReceiptText } from "lucide-react";
-import { formatUsd, formatIdr } from "@/lib/credits";
+import { formatUsd, formatIdr, formatCreditsPaid } from "@/lib/credits";
 import { formatCounter } from "@/lib/format-counter";
 import { Modal } from "@/components/modal";
 import { Select } from "@/components/select";
@@ -428,7 +428,7 @@ export function AdminBillingSettingsPage() {
                   {rows.length === 0 && <tr><td colSpan={6} className="cell-num" style={{ textAlign: "center", padding: "20px" }}>{topupSearch ? "No matches." : "No transactions yet."}</td></tr>}
                   {rows.map(t => <tr key={t.id}>
                     <CopyCell value={t.gatewayOrderId} />
-                    <td className="cell-num">{t.currency === "IDR" ? formatIdr(Number(t.amountCurrency)) : formatUsd(Number(t.amountCurrency))}</td>
+                    <td className="cell-num">{formatCreditsPaid(t) ?? (t.currency === "IDR" ? formatIdr(Number(t.amountCurrency)) : formatUsd(Number(t.amountCurrency)))}</td>
                     <td><span className={`status-pill status-${t.status}`}>{t.status}</span></td>
                     <td>{t.kind ?? "—"}</td>
                     <td className="cell-num">{new Date(t.createdAt).toLocaleString("en-GB")}</td>
@@ -658,7 +658,7 @@ export function AdminBillingSettingsPage() {
                 <tr><td><strong>Status</strong></td><td><span className={`status-pill status-${t.status}`}>{t.status}</span></td></tr>
                 <tr><td><strong>Kind</strong></td><td>{t.kind ?? "—"}</td></tr>
                 <tr><td><strong>Gateway</strong></td><td>{t.gateway ?? "—"}{t.paymentMethodName ? ` (${t.paymentMethodName})` : ""}</td></tr>
-                <tr><td><strong>Paid</strong></td><td className="cell-num">{isUsd ? formatUsd(Number(t.amountCurrency)) : formatIdr(Number(t.amountCurrency))}</td></tr>
+                <tr><td><strong>Paid</strong></td><td className="cell-num">{formatCreditsPaid(t) ?? (isUsd ? formatUsd(Number(t.amountCurrency)) : formatIdr(Number(t.amountCurrency)))}</td></tr>
                 <tr><td><strong>Currency</strong></td><td>{t.currency}</td></tr>
                 <tr><td><strong>Credits</strong></td><td className="cell-num">{formatCounter(Number(t.creditsAmount))}</td></tr>
                 <tr><td><strong>Sandbox</strong></td><td>{t.isSandbox ? "Yes" : "No"}</td></tr>

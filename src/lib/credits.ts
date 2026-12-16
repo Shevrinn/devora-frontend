@@ -87,6 +87,13 @@ export function formatUsd(usd: number | string): string {
   return `USD ${n.toFixed(2).replace(/\.?0+$/, "")}`;
 }
 
+/** Credits-only Paid display; null leaves non-Credits formatting to the caller. */
+export function formatCreditsPaid({ currency, amountCurrency }: { currency: string; amountCurrency: string }): string | null {
+  if (currency !== "CREDITS") return null;
+  const amount = Number(amountCurrency);
+  return Number.isFinite(amount) ? amount.toLocaleString("id-ID", { maximumFractionDigits: 4 }) : "—";
+}
+
 /**
  * Money back into credits at a given rate.
  *

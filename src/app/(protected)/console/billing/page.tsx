@@ -21,6 +21,7 @@ import { Modal } from "@/components/modal";
 import { PaymentExpiryNotice } from "@/components/payment-expiry-notice";
 import { PlanMark, planLook } from "@/components/plan-mark";
 import { PaymentQr, renderBrandedQrCard } from "@/components/payment-qr";
+import { planPaymentOptions, type PaymentChannel, type PaymentMethodItem } from "./payment-picker";
 
 /**
  * A live subscription, as /api/v1/users/me reports it. Shape mirrors the backend's mapping.
@@ -179,23 +180,6 @@ function daysLeft(iso: string | null): string {
   if (mins >= 1) return `${mins} min left`;
   return "< 1 min left";
 }
-
-/** Payment method as returned by /api/v1/payment/methods */
-type PaymentMethodItem = {
-  id: string;
-  name: string;
-  gateway: string;
-  category: "credits" | "idr" | "usd";
-  currency: string;
-  description: string | null;
-  icon: string | null;
-  isActive: boolean;
-  visibility?: "active" | "inactive" | "private";
-  /** False when the gateway behind this method is unhealthy. Absent on older backends. */
-  available?: boolean;
-  /** Why the method is unavailable; shown next to the disabled option. */
-  unavailableReason?: string | null;
-};
 
 /** Public pricing plan — same as PlanPackage but used in the popup */
 type PubPlan = {
@@ -632,7 +616,7 @@ export default function BillingPage() {
   const [stockInfo, setStockInfo] = useState<Record<string, { stock: number | null; liveCount: number; soldOut: boolean }>>({});
 
   // Payment method popup state
-  const [paymentPopup, setPaymentPopup] = useState<{ plan: PubPlan; methods: PaymentMethodItem[]; rates: { idrToCredits: number } | null; usdRate: number | null; usdRateUpdatedAt: string | null } | null>(null);
+  const [paymentPopup, setPaymentPopup] = useState<{ plan: PubPlan; sources: { methods: PaymentMethodItem[]; channels: PaymentChannel[]; idrToCredits: number } | null; usdRate: number | null; usdRateUpdatedAt: string | null } | null>(null);
   // Crypto (CoinPayments) plan checkout: the invoice UUID the coin picker polls.
   const [planCryptoOrder, setPlanCryptoOrder] = useState<{ orderId: string; invoiceId: string; totalUsd: number; expiresAt: string | null } | null>(null);
   // Countdown for the crypto modal — must be a top-level hook, not inside JSX.
@@ -644,17 +628,6 @@ export default function BillingPage() {
   const [paymentPopupBusy, setPaymentPopupBusy] = useState(false);
   const [paymentPopupError, setPaymentPopupError] = useState("");
   const [selectedMethodId, setSelectedMethodId] = useState("");
-  /** Buyer-facing channels for the plan checkout; empty means "fall back to the flat list". */
-  /**
-   * Buyer-facing channels for the plan checkout. Empty means the backend (or this deploy)
-   * has no channel grouping yet, and the picker falls back to the flat method list.
-   */
-  const [paymentChannels, setPaymentChannels] = useState<Array<{
-    id: string; name: string; subtitle: string; category: string; currency: string;
-    icon: string | null; visibility: string; isActive: boolean;
-    available: boolean; preferredGatewayId: string | null;
-    gateways: Array<{ id: string; name: string; gateway: string }>;
-  }>>([]);
   const [paymentSuccess, setPaymentSuccess] = useState(false);
 
   const [invoiceResult, setInvoiceResult] = useState<InvoiceResult | null>(null);
@@ -924,7 +897,7 @@ export default function BillingPage() {
     // checked server-side), rendered as a disabled option with its reason.
     setPaymentMethodsLoading(true);
     setSelectedMethodId("");
-    setPaymentPopup({ plan, methods: [], rates: null, usdRate: null, usdRateUpdatedAt: null });
+    setPaymentPopup({ plan, sources: null, usdRate: null, usdRateUpdatedAt: null });
     try {
       const token = await getToken();
       const res = await fetch("/backend/api/v1/payment/methods", {
@@ -938,49 +911,16 @@ export default function BillingPage() {
       // a made-up number.
       const idrRateRow = (data.rates ?? []).find(r => r.fromCurrency === "IDR" && r.toCurrency === "CREDITS");
       const idrToCredits = idrRateRow ? Number(idrRateRow.rate) : 0;
-      // The plan's own rail list decides what is offered. A legacy card with no list
-      // stored falls back to IDR — the rail it was always sold on.
-      const rails = plan.paymentMethods?.length ? plan.paymentMethods : ["IDR"];
-      // Each rail maps to the payment_methods categories that can serve it. A method the
-      // plan does not accept is left out entirely rather than shown as disabled.
-      // Additionally, the CREDITS rail is only offered when the plan has a positive base
-      // price. Credits are derived from price_idr at the live idr_per_credit rate, so a
-      // zero-price plan has nothing to charge.
-      const allowedCategories = new Set<string>();
-      if (rails.includes("IDR")) allowedCategories.add("idr");
-      if (rails.includes("CREDITS") && Number(plan.price) > 0) allowedCategories.add("credits");
-      if (rails.includes("USD")) allowedCategories.add("usd");
-      const filtered = allowedCategories.size === 0
-        ? all
-        : all.filter(m => allowedCategories.has(m.category));
-
-      // Channels are the buyer-facing grouping, and they are what the picker renders when
-      // they load. Best-effort: the flat method list above still works, so a channels
-      // failure degrades to the old behaviour instead of blocking the purchase.
+      let channels: PaymentChannel[] = [];
       try {
         const cRes = await fetch("/backend/api/v1/payment/channels", {
           headers: { Authorization: `Bearer ${token ?? ""}` },
         });
         if (cRes.ok) {
-          const cData = await cRes.json() as { channels?: typeof paymentChannels };
-          // Two filters, and both matter:
-          //   visibility — a channel that is not launched (VA/GoPay/DANA) must not appear;
-          //   category   — the plan only accepts some rails, so a channel it cannot charge
-          //                is not an option either.
-          // The backend already hides unlaunched channels from non-superusers; repeating it
-          // here keeps the rule true even if a response is spliced from a cached superuser
-          // call or an older deploy.
-          setPaymentChannels(
-            (cData.channels ?? []).filter(c =>
-              (c.visibility === "active" || c.visibility === "private")
-              && (allowedCategories.size === 0 || allowedCategories.has(c.category)),
-            ),
-          );
+          const cData = await cRes.json() as { channels?: PaymentChannel[] };
+          channels = cData.channels ?? [];
         }
-      } catch { /* keep the flat list */ }
-      // Do not preselect a method whose gateway is down — it renders disabled and Continue
-      // would refuse it. Fall back to the first available method that is not credit-short.
-      const methodAvailable = (m: PaymentMethodItem) => m.available !== false;
+      } catch { /* standalone Credits can still be offered */ }
       // Live USD→IDR for the USD rail, from the same rate table the credits page uses.
       // No hardcoded divisor — the number comes from the backend or not at all.
       let usdRate: number | null = null;
@@ -993,15 +933,9 @@ export default function BillingPage() {
           usdRateUpdatedAt = rateData.updatedAt ?? null;
         }
       } catch { /* rate unavailable — the USD rail shows a dash rather than a made-up price */ }
-      // Preselect the first usable method: available, visible, and (for credits) affordable.
-      const creditsEquivalent = idrToCredits > 0 ? Math.round(Number(plan.price) / idrToCredits) : 0;
-      const usable = filtered.find(m =>
-        methodAvailable(m)
-        && (m.visibility === "active" || m.visibility === "private" || m.isActive)
-        && !(m.category === "credits" && creditsEquivalent > 0 && Number(credits) < creditsEquivalent)
-      );
-      setSelectedMethodId(usable?.id ?? "");
-      setPaymentPopup({ plan, methods: filtered, rates: { idrToCredits } , usdRate, usdRateUpdatedAt });
+      const options = planPaymentOptions(plan, all, channels, idrToCredits, Number(credits));
+      setSelectedMethodId(options.selectedMethodId);
+      setPaymentPopup({ plan, sources: { methods: all, channels, idrToCredits }, usdRate, usdRateUpdatedAt });
     } catch {
       setPaymentPopupError("Could not reach the server.");
       setPlanError("Could not reach the server.");
@@ -1010,17 +944,22 @@ export default function BillingPage() {
     }
   };
 
+  const paymentSources = paymentPopup?.sources;
+  const paymentOptions = paymentPopup && paymentSources
+    ? planPaymentOptions(paymentPopup.plan, paymentSources.methods, paymentSources.channels, paymentSources.idrToCredits, Number(credits))
+    : null;
+  const chosenChannel = paymentOptions?.channels.find(c => c.preferredGatewayId === selectedMethodId);
+  const chosenMethod = paymentOptions?.methods.find(m => m.id === selectedMethodId);
+  const selectionUsable = chosenChannel?.available || (chosenMethod && chosenMethod.disabledReason === null);
+
   /** Confirm payment with selected method — calls new /api/v1/payment/orders. */
   const confirmPayment = async () => {
-    if (!paymentPopup || !selectedMethodId) return;
-    // Same rule as the top-up dialog: the id may be a channel's preferred gateway, which the
-    // flat method list does not necessarily contain. Accept either source.
-    const chosen = paymentPopup.methods.find(m => m.id === selectedMethodId)
-      ?? paymentChannels.flatMap(c => c.gateways).find(g => g.id === selectedMethodId);
-    if (!chosen) { setPaymentPopupError("Please select a payment method."); return; }
-    if ("available" in chosen && chosen.available === false) {
-      const reason = "unavailableReason" in chosen ? chosen.unavailableReason : null;
-      setPaymentPopupError(`${reason || "Temporarily unavailable."} Please choose another method.`);
+    if (!paymentPopup || !selectedMethodId || paymentPopupBusy || paymentMethodsLoading) return;
+    if (!chosenChannel && !chosenMethod) { setPaymentPopupError("Please select a payment method."); return; }
+    const disabledReason = chosenChannel && !chosenChannel.available
+      ? "Temporarily unavailable" : chosenMethod?.disabledReason;
+    if (disabledReason != null) {
+      setPaymentPopupError(`${disabledReason} Please choose another method.`);
       return;
     }
     setPaymentPopupBusy(true);
@@ -1990,14 +1929,14 @@ export default function BillingPage() {
       subtitle={paymentPopup ? `Select a payment method` : ""}
       footer={<>
         <button className="button button-outline compact-button" type="button" onClick={() => { setPaymentPopup(null); setPaymentPopupError(""); setSelectedMethodId(""); }} disabled={paymentPopupBusy}>Cancel</button>
-        <button className="button button-ink compact-button" type="button" onClick={() => void confirmPayment()} disabled={!selectedMethodId || paymentPopupBusy || paymentMethodsLoading}>
+        <button className="button button-ink compact-button" type="button" onClick={() => void confirmPayment()} disabled={!selectionUsable || paymentPopupBusy || paymentMethodsLoading}>
           {paymentPopupBusy ? <><Loader2 size={14} className="row-spinner"/> Processing…</> : "Continue"}
         </button>
       </>}
     >
-      {(paymentMethodsLoading && paymentPopup?.methods.length === 0) && <div className="usage-loading-centered"><Loader2 size={24} className="spin"/> <span>Loading payment methods…</span></div>}
+      {(paymentMethodsLoading && !paymentOptions) && <div className="usage-loading-centered"><Loader2 size={24} className="spin"/> <span>Loading payment methods…</span></div>}
       {paymentPopupError && <div className="usage-loading-centered"><AlertTriangle size={24}/> <span>{paymentPopupError}</span></div>}
-      {!paymentPopupError && paymentPopup && paymentPopup.methods.length > 0 && (
+      {!paymentPopupError && paymentPopup && paymentOptions && (
         <>
           {/* Price package — what the buyer is about to pay, before picking a rail. */}
           {(() => {
@@ -2027,76 +1966,55 @@ export default function BillingPage() {
               plan summary into radio rows, which read as loose options with no subject. */}
           <div className="payment-method-heading">Payment method</div>
           <div className="payment-method-list">
-          {paymentChannels.length > 0
-            ? paymentChannels.map(c => {
-                // One row per CHANNEL. The price is shown per rail above, so this row only
-                // has to name the choice and say whether it can be taken right now.
-                const preferredId = c.preferredGatewayId;
-                const selected = !!preferredId && selectedMethodId === preferredId;
-                const disabled = !c.available || !preferredId;
-                return (
-                  <label key={c.id} className={`payment-method-option${selected ? " selected" : ""}${disabled ? " disabled" : ""}`}>
-                    <input
-                      type="radio"
-                      name="paymentMethod"
-                      value={preferredId ?? ""}
-                      checked={selected}
-                      onChange={() => preferredId && !disabled && setSelectedMethodId(preferredId)}
-                      disabled={disabled}
-                    />
-                    <div className="payment-method-info">
-                      <strong>{c.name}{disabled && <span className="payment-insufficient"> · Temporarily unavailable</span>}</strong>
-                      {c.subtitle && <small>{c.subtitle}</small>}
-                    </div>
-                    <span className={`payment-channel-icon payment-channel-icon-${c.icon ?? "none"}`} aria-hidden="true">
-                      {channelIcon(c.icon, 16)}
-                    </span>
-                  </label>
-                );
-              })
-            : (["credits", "idr", "usd"] as const).map(cat => {
-            const catMethods = paymentPopup.methods.filter(m => m.category === cat);
-            if (catMethods.length === 0) return null;
-            const catLabel = cat === "credits" ? "Credits" : cat === "idr" ? "IDR (Indonesia Rupiah)" : "USD (Global)";
+          {paymentOptions.channels.map(c => {
+            // One row per CHANNEL. The price is shown per rail above, so this row only
+            // has to name the choice and say whether it can be taken right now.
+            const preferredId = c.preferredGatewayId;
+            const selected = !!preferredId && selectedMethodId === preferredId;
+            const disabled = !c.available || !preferredId;
             return (
-              <div key={cat} className="payment-method-group">
-                <small className="payment-method-cat">{catLabel}</small>
-                {catMethods.map(m => {
-                  const price = paymentPopup.plan.price;
-                  const usdRate = paymentPopup.usdRate;
-                  const idrToCredits = paymentPopup.rates?.idrToCredits ?? 0;
-                  const creditsEquivalent = idrToCredits > 0 ? Math.round(price / idrToCredits) : 0;
-                  let priceLabel: string;
-                  if (cat === "credits") {
-                    priceLabel = creditsEquivalent > 0 ? `${creditsEquivalent.toLocaleString("id-ID")} credits` : "—";
-                  } else if (cat === "idr") {
-                    priceLabel = `IDR ${price.toLocaleString("id-ID")}`;
-                  } else {
-                    priceLabel = usdRate && usdRate > 0 ? `USD ${(price / usdRate).toFixed(2)}` : "—";
-                  }
-                  const insufficientCredits = m.category === "credits"
-                    && creditsEquivalent > 0
-                    && Number(credits) < creditsEquivalent;
-                  const gatewayDown = m.available === false;
-                  const notVisible = !(m.visibility === "active" || m.visibility === "private" || m.isActive);
-                  const isDisabled = gatewayDown || insufficientCredits || notVisible;
-                  const disabledReason = gatewayDown
-                    ? ` · ${(m.unavailableReason || "Temporarily unavailable").replace(/^\s*·\s*/, "")}`
-                    : notVisible ? " · Unavailable" : insufficientCredits ? " · Insufficient credits" : "";
-                  return (
-                    <label key={m.id} className={`payment-method-option${selectedMethodId === m.id ? " selected" : ""}${isDisabled ? " disabled" : ""}`}>
-                      <input type="radio" name="paymentMethod" value={m.id} checked={selectedMethodId === m.id} onChange={() => !isDisabled && setSelectedMethodId(m.id)} disabled={isDisabled} />
-                      <div className="payment-method-info">
-                        <strong>{m.name}{isDisabled && <span className="payment-insufficient">{disabledReason}</span>}</strong>
-                        {m.description && <small>{m.description}</small>}
-                      </div>
-                      <span className="payment-method-price">{priceLabel}</span>
-                    </label>
-                  );
-                })}
-              </div>
+              <label key={c.id} className={`payment-method-option${selected ? " selected" : ""}${disabled ? " disabled" : ""}`}>
+                <input
+                  type="radio"
+                  name="paymentMethod"
+                  value={preferredId ?? ""}
+                  checked={selected}
+                  onChange={() => preferredId && !disabled && setSelectedMethodId(preferredId)}
+                  disabled={disabled}
+                />
+                <div className="payment-method-info">
+                  <strong>{c.name}{disabled && <span className="payment-insufficient"> · Temporarily unavailable</span>}</strong>
+                  {c.subtitle && <small>{c.subtitle}</small>}
+                </div>
+                <span className={`payment-channel-icon payment-channel-icon-${c.icon ?? "none"}`} aria-hidden="true">
+                  {channelIcon(c.icon, 16)}
+                </span>
+              </label>
             );
           })}
+          {paymentOptions.methods.length > 0 && (
+            <div className="payment-method-group">
+              <small className="payment-method-cat">Credits</small>
+              {paymentOptions.methods.map(m => {
+                const isDisabled = m.disabledReason !== null;
+                const creditsEquivalent = paymentOptions.creditsEquivalent;
+                const priceLabel = creditsEquivalent > 0 ? `${creditsEquivalent.toLocaleString("id-ID")} credits` : "—";
+                return (
+                  <label key={m.id} className={`payment-method-option${selectedMethodId === m.id ? " selected" : ""}${isDisabled ? " disabled" : ""}`}>
+                    <input type="radio" name="paymentMethod" value={m.id} checked={selectedMethodId === m.id} onChange={() => !isDisabled && setSelectedMethodId(m.id)} disabled={isDisabled} />
+                    <div className="payment-method-info">
+                      <strong>{m.name}{isDisabled && <span className="payment-insufficient"> · {m.disabledReason}</span>}</strong>
+                      {m.description && <small>{m.description}</small>}
+                    </div>
+                    <span className="payment-method-price">{priceLabel}</span>
+                  </label>
+                );
+              })}
+            </div>
+          )}
+          {paymentOptions.channels.length === 0 && paymentOptions.methods.length === 0 && (
+            <p>No payment methods are available for this plan.</p>
+          )}
         </div>
         </>
       )}
